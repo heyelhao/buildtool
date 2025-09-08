@@ -25,12 +25,23 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
 from jinja2.ext import Extension
 import os
+import sys
 from configparser import ConfigParser
 from core.logging import get_logger
 
 logger = get_logger('buildtool')
 
-root = os.path.dirname(os.path.abspath(os.path.dirname(__file__)))
+def get_current_root():
+    try:
+        # 在打包后的应用中
+        current_root = sys._MEIPASS
+    except AttributeError:
+        # 在开发环境中
+        current_root =os.path.dirname(__file__)
+    return current_root
+
+root = get_current_root()
+
 cwd = os.getcwd()
 
 CONFIG = ConfigParser()

@@ -247,48 +247,175 @@ def setup_python(environ_cp):
         setup_python_interactively(environ_cp)
 
 
+import sys
+import os
+import subprocess
+
 def setup_python_non_interactively(environ_cp):
     """Setup python related env variables non-interactively."""
-    # Get PYTHON_BIN_PATH, default is the current running python.
-    python_bin_path = sys.executable
-    if not os.path.exists(python_bin_path):
-        print('Invalid python path: {} cannot be found.'.format(
-            python_bin_path))
+    # 检测是否在 PyInstaller 打包环境中运行
+    is_frozen = getattr(sys, 'frozen', False)
+
+    # 获取适当的 Python 可执行文件路径
+    if is_frozen:
+        # 在打包环境中，尝试找到嵌入的 Python 解释器
+        python_bin_path = find_embedded_python()
+        if not python_bin_path:
+            # 如果找不到嵌入的解释器，尝试使用系统 Python
+            python_bin_path = find_system_python()
+    else:
+        # 在开发环境中，使用当前运行的 Python
+        python_bin_path = sys.executable
+
+    # 验证 Python 路径
+    if not python_bin_path or not os.path.exists(python_bin_path):
+        print('Invalid python path: {} cannot be found.'.format(python_bin_path))
         sys.exit(1)
-    if not os.path.isfile(python_bin_path) or not os.access(
-            python_bin_path, os.X_OK):
+
+    if not os.path.isfile(python_bin_path) or not os.access(python_bin_path, os.X_OK):
         print('{} is not executable.'.format(python_bin_path))
         sys.exit(1)
+
+    # 获取 Python 主版本
     python_major_version = get_python_major_version(python_bin_path)
     if python_major_version != '3':
         print('Python 2 was Retired on April 2020. Use Python 3 instead.')
         sys.exit(1)
 
     environ_cp['PYTHON_BIN_PATH'] = python_bin_path
-    # Get PYTHON_LIB_PATH
+
+    # 获取 PYTHON_LIB_PATH
     python_lib_path = environ_cp.get('PYTHON_LIB_PATH')
     if not python_lib_path:
         python_lib_paths = get_python_path(environ_cp, python_bin_path)
         print('Found possible Python library paths:\n  %s' %
               '\n  '.join(python_lib_paths))
+
         if _DEFAULT_PYTHON_LIB_PATH in python_lib_paths:
             default_python_lib_path = _DEFAULT_PYTHON_LIB_PATH
         else:
             default_python_lib_path = python_lib_paths[0]
         python_lib_path = default_python_lib_path
 
-    # Set-up env variables used by python_configure.bzl
+    # 设置用于 python_configure.bzl 的环境变量
     write_action_env_to_bazelrc('PYTHON_BIN_PATH', python_bin_path)
     write_action_env_to_bazelrc('PYTHON_LIB_PATH', python_lib_path)
     write_to_bazelrc('build --python_path=\"{}\"'.format(python_bin_path))
 
-    # If choosen python_lib_path is from a path specified in the PYTHONPATH
-    # variable, need to tell bazel to include PYTHONPATH
+    # 如果选择的 python_lib_path 来自 PYTHONPATH 变量中指定的路径，
+    # 需要告诉 bazel 包含 PYTHONPATH
     if environ_cp.get('PYTHONPATH'):
         python_paths = environ_cp.get('PYTHONPATH').split(':')
         if python_lib_path in python_paths:
             write_action_env_to_bazelrc('PYTHONPATH',
                                         environ_cp.get('PYTHONPATH'))
+
+
+def find_embedded_python():
+    """在 PyInstaller 打包环境中查找嵌入的 Python 解释器"""
+    if not getattr(sys, 'frozen', False):
+        return None
+
+    # 可能的 Python 解释器路径
+    possible_paths = []
+
+    # 在 _MEIPASS 目录中查找
+    if hasattr(sys, '_MEIPASS'):
+        meipass = sys._MEIPASS
+        possible_paths.extend([
+            os.path.join(meipass, 'python'),
+            os.path.join(meipass, 'python.exe'),
+            os.path.join(meipass, 'bin', 'python'),
+            os.path.join(meipass, 'bin', 'python.exe'),
+        ])
+
+    # 在应用程序目录中查找
+    base_dir = os.path.dirname(sys.executable)
+    possible_paths.extend([
+        os.path.join(base_dir, 'python'),
+        os.path.join(base_dir, 'python.exe'),
+        os.path.join(base_dir, 'bin', 'python'),
+        os.path.join(base_dir, 'bin', 'python.exe'),
+    ])
+
+    # 检查每个可能的路径
+    for path in possible_paths:
+        if os.path.exists(path) and os.access(path, os.X_OK):
+            return path
+
+    return None
+
+
+def find_system_python():
+    """查找系统 Python 解释器"""
+    # 尝试使用 which/where 命令查找 Python
+    try:
+        if sys.platform.startswith('win'):
+            # Windows
+            result = subprocess.run(['where', 'python'], capture_output=True, text=True)
+        else:
+            # Unix-like 系统
+            result = subprocess.run(['which', 'python3'], capture_output=True, text=True)
+
+        if result.returncode == 0:
+            paths = result.stdout.strip().split('\n')
+            for path in paths:
+                path = path.strip()
+                if os.path.exists(path) and os.access(path, os.X_OK):
+                    # 检查 Python 版本
+                    version_result = subprocess.run([path, '--version'], capture_output=True, text=True)
+                    if 'Python 3' in version_result.stdout or 'Python 3' in version_result.stderr:
+                        return path
+    except:
+        pass
+
+    # 如果命令查找失败，尝试常见路径
+    common_paths = []
+    if sys.platform.startswith('win'):
+        common_paths.extend([
+            os.path.join(os.environ.get('SystemDrive', 'C:'), 'Python', 'python.exe'),
+            os.path.join(os.environ.get('ProgramFiles', 'C:\\Program Files'), 'Python', 'python.exe'),
+            os.path.join(os.environ.get('ProgramFiles(x86)', 'C:\\Program Files (x86)'), 'Python', 'python.exe'),
+        ])
+    else:
+        common_paths.extend([
+            '/usr/bin/python3',
+            '/usr/local/bin/python3',
+            '/opt/homebrew/bin/python3',  # macOS Homebrew
+            '/usr/bin/python',
+        ])
+
+    # 检查常见路径
+    for path in common_paths:
+        if os.path.exists(path) and os.access(path, os.X_OK):
+            return path
+
+    return None
+
+
+# 如果 get_python_major_version 函数也需要修改，可以这样处理
+def get_python_major_version(python_bin_path):
+    """获取 Python 主版本号"""
+    try:
+        # 尝试执行 Python 并获取版本
+        result = subprocess.run([python_bin_path, '--version'], capture_output=True, text=True)
+        version_output = result.stdout or result.stderr
+        if 'Python 3' in version_output:
+            return '3'
+        elif 'Python 2' in version_output:
+            return '2'
+        else:
+            # 如果无法从版本输出确定，尝试执行 Python 代码
+            result = subprocess.run(
+                [python_bin_path, '-c', 'import sys; print(sys.version_info[0])'],
+                capture_output=True, text=True
+            )
+            if result.returncode == 0:
+                return result.stdout.strip()
+            else:
+                return 'unknown'
+    except:
+        return 'unknown'
 
 
 def setup_python_interactively(environ_cp):
@@ -1025,7 +1152,7 @@ def main():
 
     if reset_apollo_bazelrc() == _EXIT_SUCCESS:
         return _EXIT_SUCCESS
-    
+
     setup_common_dirs(environ_cp)
     setup_python(environ_cp)
 
